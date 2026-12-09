@@ -1,0 +1,40 @@
+spring:
+  config:
+    activate:
+      on-profile: local
+
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+
+    consumer:
+      group-id: healthcare-file-processing-group
+
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+
+      key-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
+
+      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
+
+      max-poll-records: 5
+
+      properties:
+        "[spring.deserializer.key.delegate.class]": org.apache.kafka.common.serialization.StringDeserializer
+
+        "[spring.deserializer.value.delegate.class]": org.springframework.kafka.support.serializer.JacksonJsonDeserializer
+
+        "[spring.json.use.type.headers]": false
+
+        "[spring.json.value.default.type]": com.shrinivas.healthcare_file_processing_service.dto.event.FileUploadedEventPayload
+
+        "[spring.json.trusted.packages]": com.shrinivas.healthcare_file_processing_service.dto.event
+
+    listener:
+      ack-mode: record
+      concurrency: 1
+
+app:
+  kafka:
+    topics:
+      file-uploaded:
+        name: healthcare.file-uploaded
