@@ -1,3 +1,28 @@
 spring:
   application:
     name: healthcare-file-processing-service
+  datasource:
+    url: ${DB_URL}
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
+    driver-class-name: org.postgresql.Driver
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+
+  flyway:
+    enabled: true
+    out-of-order: true
+
+aws:
+  region: ${AWS_REGION}
+  s3:
+    bucket: ${S3_BUCKET}
+    multipart:
+      enabled: true
+      threshold: 100MB
+      minimum-part-size: 10MB
+
+server:
+  port: 9001
