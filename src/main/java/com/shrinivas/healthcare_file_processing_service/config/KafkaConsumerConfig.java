@@ -54,20 +54,26 @@ public class KafkaConsumerConfig {
 
     @Bean
     public ProducerFactory<?, ?> kafkaProducerFactory(KafkaProperties kafkaProperties) {
+//        Spring Boot binds kafka YAML properties to its KafkaProperties object.
 
         Map<String, Object> producerProperties = kafkaProperties.buildProducerProperties();
 
         Map<Class<?>, Serializer<?>> keySerializers = new LinkedHashMap<>();
+//        A LinkedHashMap preserves insertion order, we want more specific types registered before general types.
 
         keySerializers.put(byte[].class, new ByteArraySerializer());
+//        invalid json
 
         keySerializers.put(String.class, new StringSerializer());
 
         Map<Class<?>, Serializer<?>> valueSerializers = new LinkedHashMap<>();
 
         valueSerializers.put(byte[].class, new ByteArraySerializer());
+//        invalid json
 
-        valueSerializers.put(Object.class, new JacksonJsonSerializer<>());
+//        valueSerializers.put(Object.class, new JacksonJsonSerializer<>());
+        valueSerializers.put(Object.class,
+                new JacksonJsonSerializer<Object>().noTypeInfo());
 
         return new DefaultKafkaProducerFactory<Object, Object>(
                 producerProperties,
@@ -97,6 +103,7 @@ public class KafkaConsumerConfig {
                     (record, exception) ->
                             new TopicPartition(deadLetterTopic, record.partition())
             );
+//        record.partition()->mapping the nth partition of the source topic to the nth partition of the dlt.
 
         recoverer.setFailIfSendResultIsError(true);
 //      event set as failed if we are not able to publish to DLT
