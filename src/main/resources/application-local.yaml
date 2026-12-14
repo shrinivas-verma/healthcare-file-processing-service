@@ -8,7 +8,6 @@ spring:
 
     consumer:
       group-id: healthcare-file-processing-group
-
       auto-offset-reset: earliest
       enable-auto-commit: false
 
@@ -29,6 +28,16 @@ spring:
 
         "[spring.json.trusted.packages]": com.shrinivas.healthcare_file_processing_service.dto.event
 
+    producer:
+      acks: all
+
+      properties:
+        "[enable.idempotence]": true
+#        "[spring.json.add.type.headers]": false
+        "[delivery.timeout.ms]": 120000
+        "[request.timeout.ms]": 30000
+        "[max.block.ms]": 10000
+
     listener:
       ack-mode: record
       concurrency: 1
@@ -38,3 +47,13 @@ app:
     topics:
       file-uploaded:
         name: healthcare.file-uploaded
+
+      file-uploaded-dlt:
+        name: healthcare.file-uploaded.DLT
+        partitions: 3
+        replicas: 1
+
+    consumer:
+      retry:
+        interval-ms: 2000
+        max-retries: 3

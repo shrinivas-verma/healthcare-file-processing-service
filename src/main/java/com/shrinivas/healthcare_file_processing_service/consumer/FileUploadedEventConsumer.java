@@ -18,12 +18,8 @@ public class FileUploadedEventConsumer {
                     FileUploadedEventConsumer.class
             );
 
-    @KafkaListener(
-            topics = "${app.kafka.topics.file-uploaded.name}"
-    )
-    public void consume(
-            ConsumerRecord<String, FileUploadedEventPayload> record
-    ) {
+    @KafkaListener(topics = "${app.kafka.topics.file-uploaded.name}")
+    public void consume(ConsumerRecord<String, FileUploadedEventPayload> record) {
 
         FileUploadedEventPayload event = record.value();
 
