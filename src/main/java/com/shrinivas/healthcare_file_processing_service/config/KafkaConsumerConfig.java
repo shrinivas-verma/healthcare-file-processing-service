@@ -1,5 +1,6 @@
 package com.shrinivas.healthcare_file_processing_service.config;
 
+import com.shrinivas.healthcare_file_processing_service.exception.InvalidEventException;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
@@ -110,6 +111,9 @@ public class KafkaConsumerConfig {
 
         FixedBackOff backOff = new FixedBackOff(retryInterval, maxRetries);
 
-        return new DefaultErrorHandler(recoverer, backOff);
+        DefaultErrorHandler errorHandler = new DefaultErrorHandler(recoverer, backOff);
+        errorHandler.addNotRetryableExceptions(InvalidEventException.class);
+
+        return errorHandler;
     }
 }
