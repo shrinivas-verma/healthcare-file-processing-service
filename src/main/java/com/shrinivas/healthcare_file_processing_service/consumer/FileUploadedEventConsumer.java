@@ -1,6 +1,8 @@
 package com.shrinivas.healthcare_file_processing_service.consumer;
 
 import com.shrinivas.healthcare_file_processing_service.dto.event.FileUploadedEventPayload;
+import com.shrinivas.healthcare_file_processing_service.enums.InboxRegistrationResult;
+import com.shrinivas.healthcare_file_processing_service.service.InboxRegistrationService;
 
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 
@@ -13,37 +15,54 @@ import org.springframework.stereotype.Component;
 @Component
 public class FileUploadedEventConsumer {
 
-    private static final Logger log =
-            LoggerFactory.getLogger(
-                    FileUploadedEventConsumer.class
-            );
+    private static final Logger log = LoggerFactory.getLogger(FileUploadedEventConsumer.class);
+
+    private final InboxRegistrationService inboxRegistrationService;
+
+    public FileUploadedEventConsumer(InboxRegistrationService inboxRegistrationService) {
+        this.inboxRegistrationService = inboxRegistrationService;
+    }
 
     @KafkaListener(topics = "${app.kafka.topics.file-uploaded.name}")
     public void consume(ConsumerRecord<String, FileUploadedEventPayload> record) {
 
+        InboxRegistrationResult result = inboxRegistrationService.register(record);
         FileUploadedEventPayload event = record.value();
 
-        log.info(
-                "File uploaded event received. "
-                        + "eventId={}, "
-                        + "fileId={}, "
-                        + "jobId={}, "
-                        + "organizationId={}, "
-                        + "correlationId={}, "
-                        + "jobType={}, "
-                        + "key={}, "
-                        + "partition={}, "
-                        + "offset={}",
+        if (result == InboxRegistrationResult.DUPLICATE) {
+            log.info("Duplicate file uploaded event ignored. " + "eventId={}, jobId={}, "
+                        + "correlationId={}, partition={}, offset={}",
+                    event.eventId(),
+                    event.jobId(),
+                    event.correlationId(),
+                    record.partition(),
+                    record.offset()
+            );
+            return;
+        }
 
+        log.info("File processing task registered. " + "eventId={}, fileId={}, jobId={}, "
+                    + "organizationId={}, correlationId={}, " + "jobType={}, partition={}, offset={}",
                 event.eventId(),
                 event.fileId(),
                 event.jobId(),
                 event.organizationId(),
                 event.correlationId(),
                 event.jobType(),
-                record.key(),
                 record.partition(),
                 record.offset()
         );
     }
 }
+
+
+
+
+
+
+
+
+
+
+
+

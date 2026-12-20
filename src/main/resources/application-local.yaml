@@ -57,3 +57,6 @@ app:
       retry:
         interval-ms: 2000
         max-retries: 3
+  processing:
+    task:
+      max-attempts: 5
