@@ -3,17 +3,14 @@ package com.shrinivas.healthcare_file_processing_service.service;
 import com.shrinivas.healthcare_file_processing_service.dto.event.FileUploadedEventPayload;
 import com.shrinivas.healthcare_file_processing_service.enums.InboxRegistrationResult;
 import com.shrinivas.healthcare_file_processing_service.exception.InvalidEventException;
-
 import org.apache.kafka.clients.consumer.ConsumerRecord;
-
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.jdbc.core.simple.JdbcClient;
-
+import org.springframework.test.context.ActiveProfiles;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -30,29 +27,35 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-@SpringBootTest(properties = {
+import com.shrinivas.healthcare_file_processing_service.model.InboxEvent;
+import com.shrinivas.healthcare_file_processing_service.model.FileProcessingTask;
+import com.shrinivas.healthcare_file_processing_service.repository.InboxEventRepository;
+import com.shrinivas.healthcare_file_processing_service.repository.FileProcessingTaskRepository;
+import com.shrinivas.healthcare_file_processing_service.enums.FileProcessingTaskStatus;
+import tools.jackson.databind.ObjectMapper;
 
-        "spring.kafka.listener.auto-startup=false",
-
-        "spring.kafka.admin.auto-create=false",
-
-        "spring.datasource.password=test"
-})
+@SpringBootTest
 @Testcontainers
+@ActiveProfiles("test")
 class InboxRegistrationServiceTest {
 
     @Container
     @ServiceConnection
-    static PostgreSQLContainer postgres =
-            new PostgreSQLContainer("postgres:16-alpine")
-                    .withDatabaseName("processing_test")
-                    .withUsername("test")
-                    .withPassword("test");
+    static PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:16-alpine").withDatabaseName("processing_test").withUsername("test").withPassword("test");
     @Autowired
     private InboxRegistrationService registrationService;
 
     @Autowired
     private JdbcClient jdbcClient;
+
+    @Autowired
+    private InboxEventRepository inboxRepository;
+
+    @Autowired
+    private FileProcessingTaskRepository taskRepository;
+
+    @Autowired
+    private ObjectMapper objectMapper;
 
     @BeforeEach
     void cleanDatabase() {
@@ -63,12 +66,7 @@ class InboxRegistrationServiceTest {
 
     @Test
     void shouldRegisterNewEventAndCreateTask() {
-        FileUploadedEventPayload event =
-                createEvent(
-                        UUID.randomUUID(),
-                        UUID.randomUUID(),
-                        "PATIENT_IMPORT"
-                );
+        FileUploadedEventPayload event = createEvent(UUID.randomUUID(), UUID.randomUUID(), "PATIENT_IMPORT");
 
         InboxRegistrationResult result = registrationService.register(createRecord(event, 0L));
 
@@ -83,10 +81,7 @@ class InboxRegistrationServiceTest {
                 SELECT status
                 FROM file_processing_task
                 WHERE job_id = :jobId
-                """)
-                .param("jobId", event.jobId())
-                .query(String.class)
-                .single();
+                """).param("jobId", event.jobId()).query(String.class).single();
 
         assertThat(status).isEqualTo("PENDING");
     }
@@ -95,12 +90,7 @@ class InboxRegistrationServiceTest {
     @Test
     void shouldIgnoreDuplicateEvent() {
 
-        FileUploadedEventPayload event =
-                createEvent(
-                        UUID.randomUUID(),
-                        UUID.randomUUID(),
-                        "PATIENT_IMPORT"
-                );
+        FileUploadedEventPayload event = createEvent(UUID.randomUUID(), UUID.randomUUID(), "PATIENT_IMPORT");
 
 
         InboxRegistrationResult firstResult = registrationService.register(createRecord(event, 0L));
@@ -122,38 +112,31 @@ class InboxRegistrationServiceTest {
 
         UUID jobId = UUID.randomUUID();
 
-        FileUploadedEventPayload firstEvent =
-                createEvent(
-                        UUID.randomUUID(),
-                        jobId,
-                        "PATIENT_IMPORT"
-                );
+        FileUploadedEventPayload firstEvent = createEvent(UUID.randomUUID(), jobId, "PATIENT_IMPORT");
 
         registrationService.register(createRecord(firstEvent, 0L));
 
         FileUploadedEventPayload conflictingEvent = createEvent(UUID.randomUUID(), jobId, "PATIENT_IMPORT");
 
 
-        assertThatThrownBy(() -> registrationService.register(createRecord(conflictingEvent, 1L)))
-                .isInstanceOf(InvalidEventException.class);
+        assertThatThrownBy(() -> registrationService.register(createRecord(conflictingEvent, 1L))).isInstanceOf(InvalidEventException.class);
 
         assertThat(countInboxEvents()).isEqualTo(1);
 
         assertThat(countProcessingTasks()).isEqualTo(1);
 
 
-        Long conflictingInboxCount =
-                jdbcClient.sql("""
+        Long conflictingInboxCount = jdbcClient.sql("""
                         SELECT COUNT(*)
                         FROM inbox_event
                         WHERE event_id = :eventId
                         """)
 
-                        .param("eventId", conflictingEvent.eventId())
+                .param("eventId", conflictingEvent.eventId())
 
-                        .query(Long.class)
+                .query(Long.class)
 
-                        .single();
+                .single();
 
         assertThat(conflictingInboxCount).isZero();
     }
@@ -166,19 +149,13 @@ class InboxRegistrationServiceTest {
 
         UUID jobId = UUID.randomUUID();
 
-        FileUploadedEventPayload firstEvent =
-                createEvent(
-                        eventId,
-                        jobId,
-                        "PATIENT_IMPORT"
-                );
+        FileUploadedEventPayload firstEvent = createEvent(eventId, jobId, "PATIENT_IMPORT");
 
         registrationService.register(createRecord(firstEvent, 0L));
 
         FileUploadedEventPayload conflictingEvent = createEvent(eventId, jobId, "CLAIM_IMPORT");
 
-        assertThatThrownBy(() -> registrationService.register(createRecord(conflictingEvent, 1L)))
-                .isInstanceOf(InvalidEventException.class);
+        assertThatThrownBy(() -> registrationService.register(createRecord(conflictingEvent, 1L))).isInstanceOf(InvalidEventException.class);
 
         assertThat(countInboxEvents()).isEqualTo(1);
 
@@ -189,23 +166,12 @@ class InboxRegistrationServiceTest {
     @Test
     void shouldRejectInvalidKafkaMessageKey() {
 
-        FileUploadedEventPayload event = createEvent(UUID.randomUUID(),
-                        UUID.randomUUID(),
-                        "PATIENT_IMPORT"
-                );
+        FileUploadedEventPayload event = createEvent(UUID.randomUUID(), UUID.randomUUID(), "PATIENT_IMPORT");
 
-        ConsumerRecord<String, FileUploadedEventPayload> record =
-                new ConsumerRecord<>(
-                        "healthcare.file-uploaded",
-                        0,
-                        0L,
-                        "incorrect-key",
-                        event
-                );
+        ConsumerRecord<String, FileUploadedEventPayload> record = new ConsumerRecord<>("healthcare.file-uploaded", 0, 0L, "incorrect-key", event);
 
 
-        assertThatThrownBy(() -> registrationService.register(record))
-                .isInstanceOf(InvalidEventException.class);
+        assertThatThrownBy(() -> registrationService.register(record)).isInstanceOf(InvalidEventException.class);
 
         assertThat(countInboxEvents()).isZero();
 
@@ -214,15 +180,9 @@ class InboxRegistrationServiceTest {
 
 
     @Test
-    void shouldHandleConcurrentDuplicateEvents()
-            throws Exception {
+    void shouldHandleConcurrentDuplicateEvents() throws Exception {
 
-        FileUploadedEventPayload event =
-                createEvent(
-                        UUID.randomUUID(),
-                        UUID.randomUUID(),
-                        "PATIENT_IMPORT"
-                );
+        FileUploadedEventPayload event = createEvent(UUID.randomUUID(), UUID.randomUUID(), "PATIENT_IMPORT");
 
         ExecutorService executor = Executors.newFixedThreadPool(2);
 
@@ -232,33 +192,27 @@ class InboxRegistrationServiceTest {
 
         try {
             Future<InboxRegistrationResult> firstFuture = executor.submit(() -> {
-                        readyLatch.countDown();
-                        startLatch.await();
-                        return registrationService.register(createRecord(event, 0L));
-                    });
+                readyLatch.countDown();
+                startLatch.await();
+                return registrationService.register(createRecord(event, 0L));
+            });
 
             Future<InboxRegistrationResult> secondFuture = executor.submit(() -> {
 
-                        readyLatch.countDown();
+                readyLatch.countDown();
 
-                        startLatch.await();
+                startLatch.await();
 
-                        return registrationService.register(createRecord(event, 1L));
-                    });
+                return registrationService.register(createRecord(event, 1L));
+            });
 
             assertThat(readyLatch.await(10, TimeUnit.SECONDS)).isTrue();
 
             startLatch.countDown();
 
-            List<InboxRegistrationResult> results = List.of(
-                            firstFuture.get(20, TimeUnit.SECONDS),
-                            secondFuture.get(20, TimeUnit.SECONDS)
-                    );
+            List<InboxRegistrationResult> results = List.of(firstFuture.get(20, TimeUnit.SECONDS), secondFuture.get(20, TimeUnit.SECONDS));
 
-            assertThat(results).containsExactlyInAnyOrder(
-                            InboxRegistrationResult.REGISTERED,
-                            InboxRegistrationResult.DUPLICATE
-                    );
+            assertThat(results).containsExactlyInAnyOrder(InboxRegistrationResult.REGISTERED, InboxRegistrationResult.DUPLICATE);
 
             assertThat(countInboxEvents()).isEqualTo(1);
 
@@ -270,15 +224,64 @@ class InboxRegistrationServiceTest {
         }
     }
 
+    @Test
+    void shouldRetrieveRegisteredInboxEventAndTaskUsingJpa() {
 
-    private ConsumerRecord<String, FileUploadedEventPayload>
-    createRecord(
-            FileUploadedEventPayload event,
-            long offset
-    ) {
+        FileUploadedEventPayload event = createEvent(
 
-        return new ConsumerRecord<>("healthcare.file-uploaded", 0,
-                offset, event.fileId().toString(), event);
+                UUID.randomUUID(),
+
+                UUID.randomUUID(),
+
+                "PATIENT_IMPORT");
+
+
+        registrationService.register(createRecord(event, 0L));
+
+
+        InboxEvent inboxEvent = inboxRepository.findById(event.eventId()).orElseThrow();
+
+
+        FileProcessingTask task = taskRepository.findByJobId(event.jobId()).orElseThrow();
+
+
+        assertThat(inboxEvent.getEventId()).isEqualTo(event.eventId());
+
+        assertThat(inboxEvent.getEventType()).isEqualTo("FILE_UPLOADED");
+
+        assertThat(inboxEvent.getOrganizationId()).isEqualTo(event.organizationId());
+
+        assertThat(inboxEvent.getReceivedAt()).isNotNull();
+
+
+        assertThat(task.getJobId()).isEqualTo(event.jobId());
+
+        assertThat(task.getFileId()).isEqualTo(event.fileId());
+
+        assertThat(task.getStatus()).isEqualTo(FileProcessingTaskStatus.PENDING);
+
+        assertThat(task.getAttemptCount()).isZero();
+
+        assertThat(task.getCreatedAt()).isNotNull();
+
+
+        FileUploadedEventPayload storedPayload = objectMapper.convertValue(
+
+                inboxEvent.getPayload(),
+
+                FileUploadedEventPayload.class);
+
+
+        assertThat(storedPayload).isEqualTo(event);
+
+
+        assertThat(taskRepository.findAllByInboxEvent_EventId(event.eventId())).hasSize(1);
+    }
+
+
+    private ConsumerRecord<String, FileUploadedEventPayload> createRecord(FileUploadedEventPayload event, long offset) {
+
+        return new ConsumerRecord<>("healthcare.file-uploaded", 0, offset, event.fileId().toString(), event);
     }
 
 
@@ -287,42 +290,18 @@ class InboxRegistrationServiceTest {
         UUID organizationId = UUID.randomUUID();
         UUID fileId = UUID.randomUUID();
 
-        return new FileUploadedEventPayload(
-                eventId,
-                "FILE_UPLOADED",
-                1,
-                organizationId,
-                fileId,
-                jobId,
-                UUID.randomUUID().toString(),
-                "healthcare-test-bucket",
-                "organizations/" + organizationId + "/files/2026/12/" + fileId + ".xlsx",
-                "sample_test.xlsx",
-                6191L,
-                "application/vnd.openxmlformats-officedocument" + ".spreadsheetml.sheet",
-                "a".repeat(64),
-                jobType,
-                Instant.now()
-        );
+        return new FileUploadedEventPayload(eventId, "FILE_UPLOADED", 1, organizationId, fileId, jobId, UUID.randomUUID().toString(), "healthcare-test-bucket", "organizations/" + organizationId + "/files/2026/12/" + fileId + ".xlsx", "sample_test.xlsx", 6191L, "application/vnd.openxmlformats-officedocument" + ".spreadsheetml.sheet", "a".repeat(64), jobType, Instant.now());
     }
 
 
     private long countInboxEvents() {
 
-        return jdbcClient.sql(
-                        "SELECT COUNT(*) FROM inbox_event"
-                )
-                .query(Long.class)
-                .single();
+        return jdbcClient.sql("SELECT COUNT(*) FROM inbox_event").query(Long.class).single();
     }
 
 
     private long countProcessingTasks() {
 
-        return jdbcClient.sql(
-                        "SELECT COUNT(*) FROM file_processing_task"
-                )
-                .query(Long.class)
-                .single();
+        return jdbcClient.sql("SELECT COUNT(*) FROM file_processing_task").query(Long.class).single();
     }
 }
