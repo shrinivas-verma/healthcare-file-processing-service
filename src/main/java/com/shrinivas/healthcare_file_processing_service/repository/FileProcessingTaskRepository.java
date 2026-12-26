@@ -1,68 +1,68 @@
 package com.shrinivas.healthcare_file_processing_service.repository;
 
-import com.shrinivas.healthcare_file_processing_service.dto.event.FileUploadedEventPayload;
+import com.shrinivas.healthcare_file_processing_service.model.FileProcessingTask;
 import com.shrinivas.healthcare_file_processing_service.enums.FileProcessingTaskStatus;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
-import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.stereotype.Repository;
-
+import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
-@Repository
-public class FileProcessingTaskRepository {
+public interface FileProcessingTaskRepository extends JpaRepository<FileProcessingTask, UUID> {
 
-    private final JdbcClient jdbcClient;
+    @Modifying
+    @Query(value = """
+            INSERT INTO file_processing_task
+            (
+                id,
+                inbox_event_id,
+                job_id,
+                file_id,
+                organization_id,
+                job_type,
+                status,
+                max_attempts
+            )
+            VALUES
+            (
+                :taskId,
+                :eventId,
+                :jobId,
+                :fileId,
+                :organizationId,
+                :jobType,
+                :status,
+                :maxAttempts
+            )
+            ON CONFLICT (job_id) DO NOTHING
+            """, nativeQuery = true)
+    int insertPendingTask(
 
-    public FileProcessingTaskRepository(JdbcClient jdbcClient) {
-        this.jdbcClient = jdbcClient;
-    }
+            @Param("taskId") UUID taskId,
 
-    public int insertPendingTask(UUID taskId, FileUploadedEventPayload event, int maxAttempts) {
+            @Param("eventId") UUID eventId,
 
-        String sql = """
-                INSERT INTO file_processing_task
-                (
-                    id,
-                    inbox_event_id,
-                    job_id,
-                    file_id,
-                    organization_id,
-                    job_type,
-                    status,
-                    max_attempts
-                )
-                VALUES
-                (
-                    :taskId,
-                    :eventId,
-                    :jobId,
-                    :fileId,
-                    :organizationId,
-                    :jobType,
-                    :status,
-                    :maxAttempts
-                )
-                ON CONFLICT (job_id) DO NOTHING
-                """;
+            @Param("jobId") UUID jobId,
 
-        return jdbcClient.sql(sql)
+            @Param("fileId") UUID fileId,
 
-                .param("taskId", taskId)
+            @Param("organizationId") UUID organizationId,
 
-                .param("eventId", event.eventId())
+            @Param("jobType") String jobType,
 
-                .param("jobId", event.jobId())
+            @Param("status") String status,
 
-                .param("fileId", event.fileId())
+            @Param("maxAttempts") int maxAttempts);
 
-                .param("organizationId", event.organizationId())
 
-                .param("jobType", event.jobType())
+    Optional<FileProcessingTask> findByJobId(UUID jobId);
 
-                .param("status", FileProcessingTaskStatus.PENDING.name())
 
-                .param("maxAttempts", maxAttempts)
+    List<FileProcessingTask> findAllByInboxEvent_EventId(UUID eventId);
 
-                .update();
-    }
+
+    long countByStatus(FileProcessingTaskStatus status);
 }

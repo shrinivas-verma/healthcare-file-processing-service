@@ -1,111 +1,87 @@
 package com.shrinivas.healthcare_file_processing_service.repository;
 
-import com.shrinivas.healthcare_file_processing_service.dto.event.FileUploadedEventPayload;
-
-import org.apache.kafka.clients.consumer.ConsumerRecord;
-import org.springframework.jdbc.core.simple.JdbcClient;
+import com.shrinivas.healthcare_file_processing_service.model.InboxEvent;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
 import java.util.UUID;
 
 @Repository
-public class InboxEventRepository {
+public interface InboxEventRepository extends JpaRepository<InboxEvent, UUID> {
 
-    private final JdbcClient jdbcClient;
+    @Modifying
+    @Query(value = """
+            INSERT INTO inbox_event
+            (
+                event_id,
+                event_type,
+                schema_version,
+                organization_id,
+                correlation_id,
+                payload,
+                source_topic,
+                source_partition,
+                source_offset,
+                message_key,
+                occurred_at
+            )
+            VALUES
+            (
+                :eventId,
+                :eventType,
+                :schemaVersion,
+                :organizationId,
+                :correlationId,
+                CAST(:payload AS JSONB),
+                :sourceTopic,
+                :sourcePartition,
+                :sourceOffset,
+                :messageKey,
+                :occurredAt
+            )
+            ON CONFLICT (event_id) DO NOTHING
+            """, nativeQuery = true)
+    int insertIfAbsent(
 
-    public InboxEventRepository(JdbcClient jdbcClient) {
-        this.jdbcClient = jdbcClient;
-    }
+            @Param("eventId") UUID eventId,
 
+            @Param("eventType") String eventType,
 
-    public int insertIfAbsent(
-            ConsumerRecord<String, FileUploadedEventPayload> record,
-            String payloadJson
-    ) {
+            @Param("schemaVersion") int schemaVersion,
 
-        FileUploadedEventPayload event = record.value();
+            @Param("organizationId") UUID organizationId,
 
-        String sql = """
-                INSERT INTO inbox_event
-                (
-                    event_id,
-                    event_type,
-                    schema_version,
-                    organization_id,
-                    correlation_id,
-                    payload,
-                    source_topic,
-                    source_partition,
-                    source_offset,
-                    message_key,
-                    occurred_at
-                )
-                VALUES
-                (
-                    :eventId,
-                    :eventType,
-                    :schemaVersion,
-                    :organizationId,
-                    :correlationId,
-                    CAST(:payload AS JSONB),
-                    :sourceTopic,
-                    :sourcePartition,
-                    :sourceOffset,
-                    :messageKey,
-                    :occurredAt
-                )
-                ON CONFLICT (event_id) DO NOTHING
-                """;
+            @Param("correlationId") String correlationId,
 
-        return jdbcClient.sql(sql)
+            @Param("payload") String payload,
 
-                .param("eventId", event.eventId())
+            @Param("sourceTopic") String sourceTopic,
 
-                .param("eventType", event.eventType())
+            @Param("sourcePartition") int sourcePartition,
 
-                .param("schemaVersion", event.schemaVersion())
+            @Param("sourceOffset") long sourceOffset,
 
-                .param("organizationId", event.organizationId())
+            @Param("messageKey") String messageKey,
 
-                .param("correlationId", event.correlationId())
-
-                .param("payload", payloadJson)
-
-                .param("sourceTopic", record.topic())
-
-                .param("sourcePartition", record.partition())
-
-                .param("sourceOffset", record.offset())
-
-                .param("messageKey", record.key())
-
-                .param("occurredAt", OffsetDateTime.ofInstant(event.occurredAt(), ZoneOffset.UTC))
-                .update();
-    }
+            @Param("occurredAt") OffsetDateTime occurredAt );
 
 
-    public boolean hasMatchingPayload(UUID eventId, String payloadJson) {
+    @Query(value = """
+            SELECT EXISTS
+            (
+                SELECT 1
+                FROM inbox_event
+                WHERE event_id = :eventId
+                  AND payload = CAST(:payload AS JSONB)
+            )
+            """, nativeQuery = true)
+    boolean hasMatchingPayload(
 
-        String sql = """
-                SELECT EXISTS
-                (
-                    SELECT 1
-                    FROM inbox_event
-                    WHERE event_id = :eventId
-                      AND payload = CAST(:payload AS JSONB)
-                )
-                """;
+            @Param("eventId") UUID eventId,
 
-        return jdbcClient.sql(sql)
-
-                .param("eventId", eventId)
-
-                .param("payload", payloadJson)
-
-                .query(Boolean.class)
-
-                .single();
-    }
+            @Param("payload") String payloadJson );
 }

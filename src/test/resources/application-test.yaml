@@ -1,0 +1,46 @@
+spring:
+  jpa:
+    hibernate:
+      ddl-auto: validate
+
+    open-in-view: false
+
+    show-sql: false
+
+    properties:
+      hibernate:
+        format_sql: true
+        jdbc:
+          time_zone: UTC
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    validate-on-migrate: true
+
+  kafka:
+    listener:
+      auto-startup: false
+
+    admin:
+      auto-create: false
+
+app:
+  kafka:
+    topics:
+      file-uploaded:
+        name: healthcare.file-uploaded
+
+      file-uploaded-dlt:
+        name: healthcare.file-uploaded.DLT
+        partitions: 3
+        replicas: 1
+
+    consumer:
+      retry:
+        interval-ms: 2000
+        max-retries: 3
+
+  processing:
+    task:
+      max-attempts: 5
