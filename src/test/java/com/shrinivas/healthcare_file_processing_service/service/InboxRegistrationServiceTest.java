@@ -1,6 +1,8 @@
 package com.shrinivas.healthcare_file_processing_service.service;
 
+import com.shrinivas.healthcare_file_processing_service.config.FileProcessingWorkerIdentity;
 import com.shrinivas.healthcare_file_processing_service.dto.event.FileUploadedEventPayload;
+import com.shrinivas.healthcare_file_processing_service.dto.task.ClaimedProcessingTask;
 import com.shrinivas.healthcare_file_processing_service.enums.InboxRegistrationResult;
 import com.shrinivas.healthcare_file_processing_service.exception.InvalidEventException;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -11,13 +13,13 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import java.time.Instant;
-import java.util.List;
-import java.util.UUID;
+import java.util.*;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -56,6 +58,15 @@ class InboxRegistrationServiceTest {
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private FileProcessingTaskClaimService claimService;
+
+    @Autowired
+    private FileProcessingWorkerIdentity workerIdentity;
+
+    @Autowired
+    private TransactionTemplate transactionTemplate;
 
     @BeforeEach
     void cleanDatabase() {
@@ -304,4 +315,674 @@ class InboxRegistrationServiceTest {
 
         return jdbcClient.sql("SELECT COUNT(*) FROM file_processing_task").query(Long.class).single();
     }
+
+    private UUID registerPendingTask() {
+
+        FileUploadedEventPayload event =
+                createEvent(
+
+                        UUID.randomUUID(),
+
+                        UUID.randomUUID(),
+
+                        "PATIENT_IMPORT"
+                );
+
+
+        registrationService.register(
+                createRecord(event, 0L)
+        );
+
+
+        return taskRepository.findByJobId(
+                event.jobId()
+        ).orElseThrow().getId();
+    }
+
+
+    private FileProcessingTask loadTask(UUID taskId) {
+
+        return taskRepository.findById(taskId)
+                .orElseThrow();
+    }
+
+
+    private void expireLease(UUID taskId) {
+
+        jdbcClient.sql("""
+                        UPDATE file_processing_task
+                        SET locked_until =
+                            clock_timestamp() - INTERVAL '10 seconds'
+                        WHERE id = :taskId
+                        """)
+
+                .param("taskId", taskId)
+
+                .update();
+    }
+
+    @Test
+    void shouldClaimPendingTasks() {
+
+        UUID firstTaskId = registerPendingTask();
+
+        UUID secondTaskId = registerPendingTask();
+
+
+        List<ClaimedProcessingTask> claimedTasks = claimService.claimTasks(2);
+
+
+        assertThat(claimedTasks).hasSize(2);
+
+
+        assertThat(claimedTasks)
+                .extracting(ClaimedProcessingTask::taskId)
+                .containsExactlyInAnyOrder(firstTaskId, secondTaskId);
+
+
+        for (ClaimedProcessingTask claimed : claimedTasks) {
+
+            FileProcessingTask task = loadTask(claimed.taskId());
+
+
+            assertThat(task.getStatus())
+
+                    .isEqualTo(FileProcessingTaskStatus.PROCESSING);
+
+
+            assertThat(task.getAttemptCount()).isEqualTo(1);
+
+
+            assertThat(task.getLockedBy())
+
+                    .isEqualTo(workerIdentity.getWorkerId());
+
+
+            assertThat(task.getClaimToken())
+
+                    .isNotNull()
+
+                    .isEqualTo(claimed.claimToken());
+
+
+            assertThat(task.getLockedUntil()).isNotNull();
+
+
+            assertThat(task.getStartedAt()).isNotNull();
+
+
+            assertThat(task.getNextAttemptAt()).isNull();
+        }
+
+
+        assertThat(claimedTasks)
+
+                .extracting(ClaimedProcessingTask::claimToken)
+
+                .doesNotHaveDuplicates();
+    }
+
+    @Test
+    void shouldClaimOnlyAvailableWorkerSlots() {
+
+        registerPendingTask();
+
+        registerPendingTask();
+
+        registerPendingTask();
+
+
+        List<ClaimedProcessingTask> claimedTasks = claimService.claimTasks(1);
+
+
+        assertThat(claimedTasks).hasSize(1);
+
+
+        assertThat(taskRepository.countByStatus(FileProcessingTaskStatus.PROCESSING)).isEqualTo(1);
+
+
+        assertThat(taskRepository.countByStatus(FileProcessingTaskStatus.PENDING)).isEqualTo(2);
+    }
+
+    @Test
+    void shouldNotExceedConfiguredClaimBatchSize() {
+
+        registerPendingTask();
+
+        registerPendingTask();
+
+        registerPendingTask();
+
+
+        List<ClaimedProcessingTask> claimedTasks = claimService.claimTasks(10);
+
+
+        assertThat(claimedTasks).hasSize(2);
+
+
+        assertThat(taskRepository.countByStatus(FileProcessingTaskStatus.PENDING)).isEqualTo(1);
+    }
+
+    @Test
+    void shouldNotClaimTaskWithActiveLease() {
+
+        registerPendingTask();
+
+
+        List<ClaimedProcessingTask> firstClaim = claimService.claimTasks(1);
+
+
+        assertThat(firstClaim).hasSize(1);
+
+
+        List<ClaimedProcessingTask> secondClaim = claimService.claimTasks(1);
+
+
+        assertThat(secondClaim).isEmpty();
+
+
+        FileProcessingTask task = loadTask(firstClaim.getFirst().taskId());
+
+
+        assertThat(task.getAttemptCount()).isEqualTo(1);
+
+
+        assertThat(task.getClaimToken())
+                .isEqualTo(firstClaim.getFirst().claimToken());
+    }
+
+    @Test
+    void shouldReclaimExpiredProcessingTask() {
+
+        UUID taskId = registerPendingTask();
+
+
+        ClaimedProcessingTask firstClaim = claimService.claimTasks(1).getFirst();
+
+
+        Instant originalStartedAt = loadTask(taskId).getStartedAt();
+
+
+        expireLease(taskId);
+
+
+        ClaimedProcessingTask secondClaim = claimService.claimTasks(1).getFirst();
+
+
+        assertThat(secondClaim.taskId()).isEqualTo(firstClaim.taskId());
+
+
+        assertThat(secondClaim.claimToken()).isNotEqualTo(firstClaim.claimToken());
+
+
+        assertThat(secondClaim.attemptCount()).isEqualTo(2);
+
+
+        FileProcessingTask task = loadTask(taskId);
+
+
+        assertThat(task.getStatus())
+                .isEqualTo(FileProcessingTaskStatus.PROCESSING);
+
+
+        assertThat(task.getAttemptCount()).isEqualTo(2);
+
+
+        assertThat(task.getStartedAt()).isEqualTo(originalStartedAt);
+
+
+        assertThat(task.getClaimToken())
+                .isEqualTo(secondClaim.claimToken());
+    }
+
+    @Test
+    void shouldRejectRenewalUsingStaleClaimToken() {
+
+        UUID taskId = registerPendingTask();
+
+
+        ClaimedProcessingTask firstClaim = claimService.claimTasks(1).getFirst();
+
+
+        expireLease(taskId);
+
+
+        ClaimedProcessingTask secondClaim = claimService.claimTasks(1).getFirst();
+
+
+        Instant leaseBeforeStaleRenewal = loadTask(taskId).getLockedUntil();
+
+
+        boolean renewed = claimService.renewLease(taskId, firstClaim.claimToken());
+
+        assertThat(renewed).isFalse();
+
+
+        FileProcessingTask task = loadTask(taskId);
+
+
+        assertThat(task.getClaimToken()).isEqualTo(secondClaim.claimToken());
+
+        assertThat(task.getLockedUntil()).isEqualTo(leaseBeforeStaleRenewal);
+    }
+
+    @Test
+    void shouldRenewActiveLease() {
+
+        UUID taskId = registerPendingTask();
+
+
+        ClaimedProcessingTask claim = claimService.claimTasks(1).getFirst();
+
+
+        // Simulate a task approaching its renewal interval.
+
+        jdbcClient.sql("""
+                        UPDATE file_processing_task
+                        SET locked_until =
+                            clock_timestamp() + INTERVAL '30 seconds'
+                        WHERE id = :taskId
+                        """)
+
+                .param("taskId", taskId)
+
+                .update();
+
+
+        Instant previousLease = loadTask(taskId).getLockedUntil();
+
+
+        boolean renewed = claimService.renewLease(
+
+                taskId,
+
+                claim.claimToken());
+
+
+        assertThat(renewed).isTrue();
+
+
+        FileProcessingTask task = loadTask(taskId);
+
+
+        assertThat(task.getLockedUntil())
+
+                .isAfter(previousLease);
+
+
+        assertThat(task.getClaimToken()).isEqualTo(claim.claimToken());
+
+
+        assertThat(task.getAttemptCount()).isEqualTo(1);
+
+
+        assertThat(task.getStatus()).isEqualTo(FileProcessingTaskStatus.PROCESSING);
+    }
+
+    @Test
+    void shouldRejectExpiredLeaseEvenBeforeReclaim() {
+
+        UUID taskId = registerPendingTask();
+
+
+        ClaimedProcessingTask claim = claimService.claimTasks(1).getFirst();
+
+
+        expireLease(taskId);
+
+        boolean renewed = claimService.renewLease(taskId, claim.claimToken());
+
+
+        assertThat(renewed).isFalse();
+
+
+        FileProcessingTask task = loadTask(taskId);
+
+
+        assertThat(task.getClaimToken())
+
+                .isEqualTo(claim.claimToken());
+
+
+        assertThat(task.getAttemptCount()).isEqualTo(1);
+    }
+
+    @Test
+    void shouldFailExpiredTaskWithExhaustedAttempts() {
+
+        UUID taskId = registerPendingTask();
+
+
+        claimService.claimTasks(1);
+
+
+        // Simulate a crash during the final allowed attempt.
+
+        jdbcClient.sql("""
+                        UPDATE file_processing_task
+                        SET
+                            attempt_count = max_attempts,
+                            locked_until =
+                                clock_timestamp() - INTERVAL '10 seconds'
+                        WHERE id = :taskId
+                        """)
+
+                .param("taskId", taskId)
+
+                .update();
+
+
+        // It must not be eligible for another claim.
+
+        assertThat(claimService.claimTasks(1)).isEmpty();
+
+
+        int recovered = claimService.recoverExpiredExhaustedTasks(10);
+
+
+        assertThat(recovered).isEqualTo(1);
+
+
+        FileProcessingTask task = loadTask(taskId);
+
+
+        assertThat(task.getStatus())
+
+                .isEqualTo(FileProcessingTaskStatus.FAILED);
+
+
+        assertThat(task.getAttemptCount())
+
+                .isEqualTo(task.getMaxAttempts());
+
+
+        assertThat(task.getErrorCode())
+
+                .isEqualTo("LEASE_EXPIRED_MAX_ATTEMPTS");
+
+
+        assertThat(task.getCompletedAt()).isNotNull();
+
+
+        assertThat(task.getLockedBy()).isNull();
+
+
+        assertThat(task.getLockedUntil()).isNull();
+
+
+        assertThat(task.getClaimToken()).isNull();
+
+
+        assertThat(claimService.recoverExpiredExhaustedTasks(10)).isZero();
+    }
+
+    @Test
+    void shouldNotFailFinalAttemptWithActiveLease() {
+
+        UUID taskId = registerPendingTask();
+
+
+        claimService.claimTasks(1);
+
+
+        jdbcClient.sql("""
+                        UPDATE file_processing_task
+                        SET attempt_count = max_attempts
+                        WHERE id = :taskId
+                        """)
+
+                .param("taskId", taskId)
+
+                .update();
+
+
+        int recovered = claimService.recoverExpiredExhaustedTasks(10);
+
+
+        assertThat(recovered).isZero();
+
+
+        assertThat(loadTask(taskId).getStatus())
+
+                .isEqualTo(FileProcessingTaskStatus.PROCESSING);
+    }
+
+    @Test
+    void shouldNotClaimRetryTaskBeforeNextAttemptTime() {
+
+        UUID taskId = registerPendingTask();
+
+
+        jdbcClient.sql("""
+                        UPDATE file_processing_task
+                        SET
+                            status = 'RETRYING',
+                            attempt_count = 1,
+                            next_attempt_at =
+                                clock_timestamp() + INTERVAL '1 hour'
+                        WHERE id = :taskId
+                        """)
+
+                .param("taskId", taskId)
+
+                .update();
+
+
+        assertThat(claimService.claimTasks(1)).isEmpty();
+
+
+        jdbcClient.sql("""
+                        UPDATE file_processing_task
+                        SET next_attempt_at =
+                            clock_timestamp() - INTERVAL '10 seconds'
+                        WHERE id = :taskId
+                        """)
+
+                .param("taskId", taskId)
+
+                .update();
+
+
+        ClaimedProcessingTask claimed = claimService.claimTasks(1).getFirst();
+
+
+        assertThat(claimed.taskId()).isEqualTo(taskId);
+
+
+        assertThat(claimed.attemptCount()).isEqualTo(2);
+    }
+
+    @Test
+    void shouldClaimDifferentTasksConcurrently() throws Exception {
+
+        // 1. Create four pending tasks.
+
+        Set<UUID> expectedTaskIds = new HashSet<>();
+
+        for (int i = 0; i < 4; i++) {
+
+            expectedTaskIds.add(registerPendingTask());
+        }
+
+
+        // 2. Create two worker threads.
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+
+
+        CountDownLatch readyLatch = new CountDownLatch(2);
+
+
+        CountDownLatch startLatch = new CountDownLatch(1);
+
+
+        try {
+
+            // 3. Submit first claiming operation.
+
+            Future<List<ClaimedProcessingTask>> firstFuture = executor.submit(() -> {
+
+                readyLatch.countDown();
+
+                startLatch.await();
+
+                return claimService.claimTasks(2);
+            });
+
+
+            // 4. Submit second claiming operation.
+
+            Future<List<ClaimedProcessingTask>> secondFuture = executor.submit(() -> {
+
+                readyLatch.countDown();
+
+                startLatch.await();
+
+                return claimService.claimTasks(2);
+            });
+
+
+            // 5. Wait until both threads are ready.
+
+            assertThat(readyLatch.await(10, TimeUnit.SECONDS)).isTrue();
+
+
+            // 6. Release both threads.
+
+            startLatch.countDown();
+
+
+            // 7. Retrieve both results.
+
+            List<ClaimedProcessingTask> firstClaim = firstFuture.get(20, TimeUnit.SECONDS);
+
+
+            List<ClaimedProcessingTask> secondClaim = secondFuture.get(20, TimeUnit.SECONDS);
+
+
+            assertThat(firstClaim).hasSize(2);
+
+
+            assertThat(secondClaim).hasSize(2);
+
+
+            // 8. Combine the claimed task IDs.
+
+            List<UUID> allClaimedIds = new ArrayList<>();
+
+
+            for (ClaimedProcessingTask task : firstClaim) {
+
+                allClaimedIds.add(task.taskId());
+            }
+
+
+            for (ClaimedProcessingTask task : secondClaim) {
+
+                allClaimedIds.add(task.taskId());
+            }
+
+
+            // 9. Verify that no task was claimed twice.
+
+            assertThat(allClaimedIds)
+
+                    .hasSize(4)
+
+                    .doesNotHaveDuplicates()
+
+                    .containsExactlyInAnyOrderElementsOf(expectedTaskIds);
+
+
+            // 10. Verify persisted database state.
+
+            assertThat(taskRepository.countByStatus(FileProcessingTaskStatus.PROCESSING)).isEqualTo(4);
+
+
+            assertThat(taskRepository.countByStatus(FileProcessingTaskStatus.PENDING)).isZero();
+
+
+            for (UUID taskId : expectedTaskIds) {
+
+                assertThat(loadTask(taskId).getAttemptCount()).isEqualTo(1);
+            }
+
+
+        } finally {
+
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void shouldSkipTaskLockedByAnotherTransaction() {
+
+        UUID lockedTaskId = registerPendingTask();
+
+        UUID availableTaskId = registerPendingTask();
+
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+
+
+        try {
+
+            transactionTemplate.executeWithoutResult(transactionStatus -> {
+
+                // 1. Acquire a row lock in the JUnit thread.
+
+                taskRepository.findByIdForUpdate(lockedTaskId).orElseThrow();
+
+
+                // 2. Keep this transaction open while
+                //    another thread claims tasks.
+
+                Future<List<ClaimedProcessingTask>> future = executor.submit(() -> claimService.claimTasks(2));
+
+
+                try {
+
+                    // 3. Other thread must finish without
+                    //    waiting for our locked row.
+
+                    List<ClaimedProcessingTask> claimed = future.get(10, TimeUnit.SECONDS);
+
+
+                    // 4. It must claim only the unlocked task.
+
+                    assertThat(claimed).hasSize(1);
+
+
+                    assertThat(claimed.getFirst().taskId())
+
+                            .isEqualTo(availableTaskId);
+
+
+                } catch (Exception exception) {
+
+                    throw new AssertionError("Claim operation did not finish " + "while another task was locked", exception);
+                }
+            });
+
+
+            // 5. The original transaction has now committed.
+            //    Its row lock has been released.
+
+            List<ClaimedProcessingTask> remaining = claimService.claimTasks(2);
+
+
+            assertThat(remaining).hasSize(1);
+
+
+            assertThat(remaining.getFirst().taskId())
+
+                    .isEqualTo(lockedTaskId);
+
+
+        } finally {
+
+            executor.shutdownNow();
+        }
+    }
+
 }
