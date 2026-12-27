@@ -57,12 +57,3 @@ app:
       retry:
         interval-ms: 2000
         max-retries: 3
-  processing:
-    task:
-      max-attempts: 5
-
-    worker:
-      id-prefix: ${PROCESSING_WORKER_ID_PREFIX:processing-worker}
-      claim-batch-size: 2
-      lease-duration-seconds: 120
-      lease-renewal-interval-seconds: 30

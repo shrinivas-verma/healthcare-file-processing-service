@@ -14,6 +14,8 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.util.*;
 
+import com.shrinivas.healthcare_file_processing_service.util.FileProcessingTaskOwnership;
+
 @Service
 public class FileProcessingTaskClaimService {
     private final FileProcessingTaskRepository fileProcessingTaskRepository;
@@ -112,7 +114,10 @@ public class FileProcessingTaskClaimService {
         );
     }
 
-    @Transactional
+    @Transactional(
+            propagation = Propagation.REQUIRES_NEW,
+            isolation = Isolation.READ_COMMITTED
+    )
     public boolean renewLease(UUID taskId, UUID claimToken){
         Objects.requireNonNull(taskId, "Task ID is required");
         Objects.requireNonNull(claimToken, "Claim token is required");
@@ -126,7 +131,7 @@ public class FileProcessingTaskClaimService {
         FileProcessingTask task=processingTask.get();
         Instant now=getDatabaseTime();
 
-        if(!hasActiveOwnership(task,claimToken,now)){
+        if (!FileProcessingTaskOwnership.hasActiveOwnership(task, fileProcessingWorkerIdentity.getWorkerId(), claimToken, now)) {
             return false;
         }
 
@@ -136,18 +141,6 @@ public class FileProcessingTaskClaimService {
         return true;
     }
 
-    private boolean hasActiveOwnership(FileProcessingTask task, UUID claimToken, Instant now) {
-
-        return task.getStatus() == FileProcessingTaskStatus.PROCESSING
-
-                && fileProcessingWorkerIdentity.getWorkerId().equals(task.getLockedBy())
-
-                && claimToken.equals(task.getClaimToken())
-
-                && task.getLockedUntil() != null
-
-                && task.getLockedUntil().isAfter(now);
-    }
 
     // =====================================================
     // RECOVER EXPIRED TASKS WITH NO REMAINING ATTEMPTS

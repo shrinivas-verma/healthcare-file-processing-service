@@ -68,6 +68,9 @@ class InboxRegistrationServiceTest {
     @Autowired
     private TransactionTemplate transactionTemplate;
 
+    @Autowired
+    private FileProcessingTaskPersistenceService persistenceService;
+
     @BeforeEach
     void cleanDatabase() {
         jdbcClient.sql("DELETE FROM file_processing_task").update();
@@ -983,6 +986,198 @@ class InboxRegistrationServiceTest {
 
             executor.shutdownNow();
         }
+    }
+
+    @Test
+    void shouldCompleteTaskWithActiveOwnership() {
+
+        UUID taskId = registerPendingTask();
+
+        ClaimedProcessingTask claimed = claimService.claimTasks(1).getFirst();
+
+        boolean completed = persistenceService.markCompleted(taskId, claimed.claimToken());
+
+        assertThat(completed).isTrue();
+
+        FileProcessingTask task = loadTask(taskId);
+
+        assertThat(task.getStatus()).isEqualTo(FileProcessingTaskStatus.COMPLETED);
+
+        assertThat(task.getCompletedAt()).isNotNull();
+
+        assertThat(task.getClaimToken()).isNull();
+
+        assertThat(task.getLockedBy()).isNull();
+
+        assertThat(task.getLockedUntil()).isNull();
+
+        assertThat(task.getNextAttemptAt()).isNull();
+
+        assertThat(task.getAttemptCount()).isEqualTo(1);
+
+        assertThat(claimService.claimTasks(1)).isEmpty();
+    }
+
+    @Test
+    void shouldRejectCompletionUsingStaleClaimToken() {
+
+        UUID taskId = registerPendingTask();
+
+        ClaimedProcessingTask firstClaim = claimService.claimTasks(1).getFirst();
+
+        expireLease(taskId);
+
+        ClaimedProcessingTask secondClaim = claimService.claimTasks(1).getFirst();
+
+        boolean completed = persistenceService.markCompleted(taskId, firstClaim.claimToken());
+
+        assertThat(completed).isFalse();
+
+        FileProcessingTask task = loadTask(taskId);
+
+        assertThat(task.getStatus()).isEqualTo(FileProcessingTaskStatus.PROCESSING);
+
+        assertThat(task.getClaimToken()).isEqualTo(secondClaim.claimToken());
+
+        assertThat(task.getAttemptCount()).isEqualTo(2);
+    }
+
+    @Test
+    void shouldRejectCompletionAfterLeaseExpiration() {
+
+        UUID taskId = registerPendingTask();
+
+        ClaimedProcessingTask claimed = claimService.claimTasks(1).getFirst();
+
+        expireLease(taskId);
+
+        boolean completed = persistenceService.markCompleted(taskId, claimed.claimToken());
+
+        assertThat(completed).isFalse();
+
+        FileProcessingTask task = loadTask(taskId);
+
+        assertThat(task.getStatus()).isEqualTo(FileProcessingTaskStatus.PROCESSING);
+
+        assertThat(task.getClaimToken()).isEqualTo(claimed.claimToken());
+
+        assertThat(task.getCompletedAt()).isNull();
+    }
+
+    @Test
+    void shouldScheduleRetryAfterRetryableFailure() {
+
+        UUID taskId = registerPendingTask();
+
+        ClaimedProcessingTask claimed = claimService.claimTasks(1).getFirst();
+
+        Instant beforeFailure = Instant.ofEpochMilli(taskRepository.getDatabaseTimeMillis());
+
+        boolean updated = persistenceService.markRetryableFailure(taskId, claimed.claimToken(), "S3_TIMEOUT", "Temporary S3 connection failure");
+
+        assertThat(updated).isTrue();
+
+        FileProcessingTask task = loadTask(taskId);
+
+        assertThat(task.getStatus()).isEqualTo(FileProcessingTaskStatus.RETRYING);
+
+        assertThat(task.getAttemptCount()).isEqualTo(1);
+
+        assertThat(task.getNextAttemptAt()).isAfterOrEqualTo(beforeFailure.plusSeconds(5));
+
+        assertThat(task.getErrorCode()).isEqualTo("S3_TIMEOUT");
+
+        assertThat(task.getCompletedAt()).isNull();
+
+        assertThat(task.getClaimToken()).isNull();
+
+        assertThat(task.getLockedBy()).isNull();
+
+        assertThat(task.getLockedUntil()).isNull();
+    }
+
+    @Test
+    void shouldFailTaskWhenAttemptsAreExhausted() {
+
+        UUID taskId = registerPendingTask();
+
+        ClaimedProcessingTask claimed = claimService.claimTasks(1).getFirst();
+
+        jdbcClient.sql("""
+                UPDATE file_processing_task
+                SET attempt_count = max_attempts
+                WHERE id = :taskId
+                """).param("taskId", taskId).update();
+
+        boolean updated = persistenceService.markRetryableFailure(taskId, claimed.claimToken(), "S3_TIMEOUT", "Temporary S3 connection failure");
+
+        assertThat(updated).isTrue();
+
+        FileProcessingTask task = loadTask(taskId);
+
+        assertThat(task.getStatus()).isEqualTo(FileProcessingTaskStatus.FAILED);
+
+        assertThat(task.getAttemptCount()).isEqualTo(task.getMaxAttempts());
+
+        assertThat(task.getCompletedAt()).isNotNull();
+
+        assertThat(task.getNextAttemptAt()).isNull();
+
+        assertThat(task.getClaimToken()).isNull();
+
+        assertThat(claimService.claimTasks(1)).isEmpty();
+    }
+
+    @Test
+    void shouldFailImmediatelyOnPermanentFailure() {
+
+        UUID taskId = registerPendingTask();
+
+        ClaimedProcessingTask claimed = claimService.claimTasks(1).getFirst();
+
+        boolean updated = persistenceService.markPermanentFailure(taskId, claimed.claimToken(), "INVALID_FILE_STRUCTURE", "Required columns are missing");
+
+        assertThat(updated).isTrue();
+
+        FileProcessingTask task = loadTask(taskId);
+
+        assertThat(task.getStatus()).isEqualTo(FileProcessingTaskStatus.FAILED);
+
+        assertThat(task.getAttemptCount()).isEqualTo(1);
+
+        assertThat(task.getCompletedAt()).isNotNull();
+
+        assertThat(task.getNextAttemptAt()).isNull();
+
+        assertThat(task.getClaimToken()).isNull();
+    }
+
+    @Test
+    void shouldRestoreAttemptWhenSubmissionIsRejected() {
+
+        UUID taskId = registerPendingTask();
+
+        ClaimedProcessingTask claimed = claimService.claimTasks(1).getFirst();
+
+        boolean released = persistenceService.releaseUnsubmittedClaim(taskId, claimed.claimToken());
+
+        assertThat(released).isTrue();
+
+        FileProcessingTask task = loadTask(taskId);
+
+        assertThat(task.getStatus()).isEqualTo(FileProcessingTaskStatus.PENDING);
+
+        assertThat(task.getAttemptCount()).isZero();
+
+        assertThat(task.getClaimToken()).isNull();
+
+        assertThat(task.getLockedBy()).isNull();
+
+        assertThat(task.getLockedUntil()).isNull();
+
+        assertThat(task.getStartedAt()).isNull();
+
+        assertThat(task.getNextAttemptAt()).isNotNull();
     }
 
 }
