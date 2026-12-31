@@ -24,6 +24,5 @@ public record FileUploadedEventPayload(
 
         String jobType,
         Instant occurredAt
-
 ) {
 }
