@@ -41,7 +41,19 @@ app:
       initial-backoff-seconds: 5
       max-backoff-seconds: 300
 
+  processing:
+    task:
+      max-attempts: 5
+
+    worker:
+      id-prefix: test-worker
+      claim-batch-size: 2
+      lease-duration-seconds: 120
+      lease-renewal-interval-seconds: 30
+
 logging:
   level:
     org.springframework.security: DEBUG
     com.shrinivas.healthcare_api_service: DEBUG
+
+

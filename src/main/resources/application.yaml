@@ -40,5 +40,28 @@ aws:
       threshold: 100MB
       minimum-part-size: 10MB
 
+app:
+  processing:
+    task:
+      max-attempts: 5
+      initial-backoff-seconds: 5
+      max-backoff-seconds: 300
+
+    worker:
+      id-prefix: ${PROCESSING_WORKER_ID_PREFIX:processing-worker}
+      claim-batch-size: 2
+      lease-duration-seconds: 120
+      lease-renewal-interval-seconds: 30
+
+    executor:
+      enabled: false
+      worker-count: ${FILE_PROCESSING_WORKER_COUNT:3}
+      poll-interval-ms: 2000
+      shutdown-timeout-seconds: 30
+
+    lease:
+      scheduler-thread-count: ${LEASE_SCHEDULER_THREAD_COUNT:2}
+      heartbeat-interval-ms: 30000
+
 server:
   port: 9001
