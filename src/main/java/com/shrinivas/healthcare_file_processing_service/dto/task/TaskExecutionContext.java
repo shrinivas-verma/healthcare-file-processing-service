@@ -58,7 +58,9 @@ public final class TaskExecutionContext {
         if (ownershipLost.get()) {
             return;
         }
-        this.confirmedLease = new ConfirmedLease(renewalResult.databaseTime(), renewalResult.lockedUntil(), leaseElapsedClockNanos.getAsLong());
+        this.confirmedLease = new ConfirmedLease(renewalResult.databaseTime(),
+                renewalResult.lockedUntil(),
+                leaseElapsedClockNanos.getAsLong() );
     }
 
 
@@ -75,20 +77,5 @@ public final class TaskExecutionContext {
     public Duration getRemainingSafeLease(Duration safetyMargin) {
         Objects.requireNonNull(safetyMargin, "Safety margin is required");
         return getRemainingLease().minus(safetyMargin);
-    }
-
-
-    private record ConfirmedLease(Instant databaseTime, Instant lockedUntil, long recordedAtNanos) {
-        Duration remainingAt(long currentNanos) {
-            if (databaseTime == null) {
-                if (lockedUntil == null) {
-                    return Duration.ZERO;
-                }
-                return Duration.between(Instant.now(), lockedUntil);
-            }
-            Duration initialRemaining = Duration.between(databaseTime, lockedUntil);
-            long elapsedNanos = Math.max(0L, currentNanos - recordedAtNanos);
-            return initialRemaining.minus(Duration.ofNanos(elapsedNanos));
-        }
     }
 }

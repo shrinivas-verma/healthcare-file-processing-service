@@ -21,8 +21,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 
 @Service
 public class FileProcessingLeaseService {
@@ -36,27 +34,20 @@ public class FileProcessingLeaseService {
     private final Duration safetyMargin;
 
 
-    public FileProcessingLeaseService(
-            FileProcessingTaskClaimService claimService,
-            @Qualifier("fileProcessingLeaseScheduler") ThreadPoolTaskScheduler leaseScheduler,
-            @Value("${app.processing.worker.lease-duration-seconds:120}") long leaseDurationSeconds,
-            @Value("${app.processing.worker.lease-renewal-interval-seconds:30}") long heartbeatIntervalSeconds,
-            @Value("${app.processing.worker.lease-renewal-retry-interval-seconds:5}") long retryIntervalSeconds,
-            @Value("${app.processing.worker.lease-safety-margin-seconds:30}") long safetyMarginSeconds
-    ) {
+    public FileProcessingLeaseService(FileProcessingTaskClaimService claimService, @Qualifier("fileProcessingLeaseScheduler") ThreadPoolTaskScheduler leaseScheduler, @Value("${app.processing.worker.lease-duration-seconds:120}") long leaseDurationSeconds, @Value("${app.processing.worker.lease-renewal-interval-seconds:30}") long heartbeatIntervalSeconds, @Value("${app.processing.worker.lease-renewal-retry-interval-seconds:5}") long retryIntervalSeconds, @Value("${app.processing.worker.lease-safety-margin-seconds:30}") long safetyMarginSeconds) {
         if (leaseDurationSeconds <= 0) {
-            throw new IllegalArgumentException("Lease duration must be positive");
+            throw new IllegalArgumentException("Lease duration must be positive (was " + leaseDurationSeconds + ")");
         }
         if (heartbeatIntervalSeconds <= 0 || heartbeatIntervalSeconds >= leaseDurationSeconds) {
-            throw new IllegalArgumentException("Heartbeat interval must be positive and smaller than lease duration");
+            throw new IllegalArgumentException("Heartbeat interval must be > 0 and < lease duration (was " + heartbeatIntervalSeconds + ")");
         }
         if (retryIntervalSeconds <= 0 || retryIntervalSeconds > heartbeatIntervalSeconds) {
-            throw new IllegalArgumentException("Retry interval must be positive and not greater than heartbeat interval");
+            throw new IllegalArgumentException("Retry interval must be > 0 and <= heartbeat interval (was " + retryIntervalSeconds + ")");
         }
         if (safetyMarginSeconds <= 0 || safetyMarginSeconds >= leaseDurationSeconds) {
-            throw new IllegalArgumentException("Safety margin must be positive and smaller than lease duration");
+            throw new IllegalArgumentException("Safety margin must be > 0 and < lease duration (was " + safetyMarginSeconds + ")");
         }
-        if (heartbeatIntervalSeconds + safetyMarginSeconds >= leaseDurationSeconds) {
+        if (heartbeatIntervalSeconds >= leaseDurationSeconds - safetyMarginSeconds) {
             throw new IllegalArgumentException("Heartbeat interval plus safety margin must be smaller than lease duration");
         }
 
@@ -96,10 +87,9 @@ public class FileProcessingLeaseService {
         }
 
         ClaimedProcessingTask task = context.getTask();
-
-        // Catch long GC pauses or scheduler delays before issuing a renewal attempt.
         Duration remainingBeforeAttempt = context.getRemainingSafeLease(safetyMargin);
-        if (remainingBeforeAttempt.compareTo(Duration.ZERO) <= 0) {
+
+        if (remainingBeforeAttempt.isZero() || remainingBeforeAttempt.isNegative()) {
             context.markOwnershipLost();
             log.warn("Safe lease window elapsed before renewal attempt. " + "taskId={}, claimToken={}, lastConfirmedLockedUntil={}", task.taskId(), task.claimToken(), context.getLastConfirmedLockedUntil());
             return;
@@ -146,7 +136,7 @@ public class FileProcessingLeaseService {
         }
 
         try {
-            ScheduledFuture<?> future = leaseScheduler.schedule(() -> renewLease(context, heartbeat), Instant.now().plus(delay) );
+            ScheduledFuture<?> future = leaseScheduler.schedule(() -> renewLease(context, heartbeat), Instant.now().plus(delay));
             heartbeat.setNext(future);
         } catch (TaskRejectedException exception) {
             if (heartbeat.isStopped()) {
@@ -170,38 +160,6 @@ public class FileProcessingLeaseService {
     public void stopHeartbeat(LeaseHeartbeat heartbeat) {
         if (heartbeat != null) {
             heartbeat.stop();
-        }
-    }
-
-
-    // =====================================================
-    // SELF-RESCHEDULING HANDLE
-    // =====================================================
-
-    public static final class LeaseHeartbeat {
-
-        private final AtomicBoolean stopped = new AtomicBoolean(false);
-        private final AtomicReference<ScheduledFuture<?>> currentFuture = new AtomicReference<>();
-
-        void setNext(ScheduledFuture<?> nextFuture) {
-            currentFuture.set(nextFuture);
-            if (stopped.get() && nextFuture != null) {
-                nextFuture.cancel(false);
-                currentFuture.compareAndSet(nextFuture, null);
-            }
-        }
-
-        void stop() {
-            if (stopped.compareAndSet(false, true)) {
-                ScheduledFuture<?> future = currentFuture.getAndSet(null);
-                if (future != null) {
-                    future.cancel(false);
-                }
-            }
-        }
-
-        boolean isStopped() {
-            return stopped.get();
         }
     }
 }
