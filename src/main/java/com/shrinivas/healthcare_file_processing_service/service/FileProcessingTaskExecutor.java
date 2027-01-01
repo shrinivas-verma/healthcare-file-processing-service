@@ -1,9 +1,11 @@
 package com.shrinivas.healthcare_file_processing_service.service;
 
 import com.shrinivas.healthcare_file_processing_service.dto.task.ClaimedProcessingTask;
+import com.shrinivas.healthcare_file_processing_service.dto.task.LeaseRenewalResult;
 import com.shrinivas.healthcare_file_processing_service.dto.task.TaskExecutionContext;
 import com.shrinivas.healthcare_file_processing_service.exception.LostTaskOwnershipException;
 import com.shrinivas.healthcare_file_processing_service.exception.PermanentProcessingException;
+import com.shrinivas.healthcare_file_processing_service.service.FileProcessingLeaseService.LeaseHeartbeat;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -17,7 +19,6 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.Semaphore;
 
 @Service
@@ -27,29 +28,15 @@ public class FileProcessingTaskExecutor {
     private static final Logger log = LoggerFactory.getLogger(FileProcessingTaskExecutor.class);
 
     private final FileProcessingTaskClaimService claimService;
-
     private final FileProcessingTaskPersistenceService persistenceService;
-
     private final FileProcessingLeaseService leaseService;
-
     private final FileProcessingTaskHandler processingHandler;
-
     private final ThreadPoolTaskExecutor executor;
-
     private final Semaphore workerSlots;
-
     private final ConcurrentMap<UUID, TaskExecutionContext> activeExecutions = new ConcurrentHashMap<>();
 
 
-    public FileProcessingTaskExecutor(
-            FileProcessingTaskClaimService claimService,
-            FileProcessingTaskPersistenceService persistenceService,
-            FileProcessingLeaseService leaseService,
-            FileProcessingTaskHandler processingHandler,
-            @Qualifier("fileProcessingExecutor") ThreadPoolTaskExecutor executor,
-            @Value("${app.processing.executor.worker-count:3}") int workerCount
-    ) {
-
+    public FileProcessingTaskExecutor(FileProcessingTaskClaimService claimService, FileProcessingTaskPersistenceService persistenceService, FileProcessingLeaseService leaseService, FileProcessingTaskHandler processingHandler, @Qualifier("fileProcessingExecutor") ThreadPoolTaskExecutor executor, @Value("${app.processing.executor.worker-count:3}") int workerCount) {
         if (workerCount <= 0) {
             throw new IllegalArgumentException("Worker count must be positive");
         }
@@ -69,7 +56,6 @@ public class FileProcessingTaskExecutor {
     // =====================================================
 
     public synchronized void dispatchAvailableTasks() {
-
         int reservedSlots = workerSlots.drainPermits();
         if (reservedSlots == 0) {
             return;
@@ -110,7 +96,7 @@ public class FileProcessingTaskExecutor {
                     log.warn("Unable to release claim for taskId={}", task.taskId());
                 }
             } catch (RuntimeException persistenceException) {
-                log.error("Claim release failed for taskId={}. " + "Lease recovery will handle the task.", task.taskId());
+                log.error("Claim release failed for taskId={}. Lease recovery will handle the task.", task.taskId());
             } finally {
                 workerSlots.release();
             }
@@ -125,20 +111,20 @@ public class FileProcessingTaskExecutor {
     // =====================================================
 
     private void executeTask(ClaimedProcessingTask task) {
-
         TaskExecutionContext context = new TaskExecutionContext(task);
-        ScheduledFuture<?> heartbeat = null;
+        LeaseHeartbeat heartbeat = null;
 
         try {
             activeExecutions.put(task.claimToken(), context);
 
-            // Confirm ownership before starting processing.
-            boolean renewed = claimService.renewLease(task.taskId(), task.claimToken());
-            if (!renewed) {
+            // Confirm ownership and anchor the monotonic lease deadline before starting work.
+            LeaseRenewalResult initialRenewal = claimService.renewLease(task.taskId(), task.claimToken());
+            if (!initialRenewal.renewed()) {
                 context.markOwnershipLost();
                 log.warn("Task ownership invalid before execution. taskId={}", task.taskId());
                 return;
             }
+            context.updateConfirmedLease(initialRenewal);
 
             heartbeat = leaseService.startHeartbeat(context);
 
@@ -161,7 +147,7 @@ public class FileProcessingTaskExecutor {
         } catch (LostTaskOwnershipException exception) {
             log.warn("Task execution stopped after ownership loss. taskId={}", task.taskId());
         } catch (RuntimeException exception) {
-            log.error("Task infrastructure operation failed. " + "taskId={}, exceptionType={}. " + "Lease recovery will handle unfinished tasks.", task.taskId(), exception.getClass().getSimpleName());
+            log.error("Task infrastructure operation failed. taskId={}, exceptionType={}. " + "Lease recovery will handle unfinished tasks.", task.taskId(), exception.getClass().getSimpleName());
         } finally {
 
             try {

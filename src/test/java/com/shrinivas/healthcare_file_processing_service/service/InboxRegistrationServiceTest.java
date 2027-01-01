@@ -3,6 +3,7 @@ package com.shrinivas.healthcare_file_processing_service.service;
 import com.shrinivas.healthcare_file_processing_service.config.FileProcessingWorkerIdentity;
 import com.shrinivas.healthcare_file_processing_service.dto.event.FileUploadedEventPayload;
 import com.shrinivas.healthcare_file_processing_service.dto.task.ClaimedProcessingTask;
+import com.shrinivas.healthcare_file_processing_service.dto.task.LeaseRenewalResult;
 import com.shrinivas.healthcare_file_processing_service.enums.InboxRegistrationResult;
 import com.shrinivas.healthcare_file_processing_service.exception.InvalidEventException;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -540,113 +541,65 @@ class InboxRegistrationServiceTest {
 
     @Test
     void shouldRejectRenewalUsingStaleClaimToken() {
-
         UUID taskId = registerPendingTask();
-
-
         ClaimedProcessingTask firstClaim = claimService.claimTasks(1).getFirst();
-
-
         expireLease(taskId);
-
-
         ClaimedProcessingTask secondClaim = claimService.claimTasks(1).getFirst();
-
-
         Instant leaseBeforeStaleRenewal = loadTask(taskId).getLockedUntil();
 
+        LeaseRenewalResult renewal = claimService.renewLease(taskId, firstClaim.claimToken());
 
-        boolean renewed = claimService.renewLease(taskId, firstClaim.claimToken());
-
-        assertThat(renewed).isFalse();
-
+        assertThat(renewal.renewed()).isFalse();
+        assertThat(renewal.databaseTime()).isNotNull();
+        assertThat(renewal.lockedUntil()).isNull();
 
         FileProcessingTask task = loadTask(taskId);
-
-
         assertThat(task.getClaimToken()).isEqualTo(secondClaim.claimToken());
-
         assertThat(task.getLockedUntil()).isEqualTo(leaseBeforeStaleRenewal);
     }
 
     @Test
     void shouldRenewActiveLease() {
-
         UUID taskId = registerPendingTask();
-
-
         ClaimedProcessingTask claim = claimService.claimTasks(1).getFirst();
 
-
-        // Simulate a task approaching its renewal interval.
-
         jdbcClient.sql("""
-                        UPDATE file_processing_task
-                        SET locked_until =
-                            clock_timestamp() + INTERVAL '30 seconds'
-                        WHERE id = :taskId
-                        """)
-
+                    UPDATE file_processing_task
+                    SET locked_until = clock_timestamp() + INTERVAL '30 seconds'
+                    WHERE id = :taskId
+                    """)
                 .param("taskId", taskId)
-
                 .update();
-
 
         Instant previousLease = loadTask(taskId).getLockedUntil();
 
+        LeaseRenewalResult renewal = claimService.renewLease(taskId, claim.claimToken());
 
-        boolean renewed = claimService.renewLease(
-
-                taskId,
-
-                claim.claimToken());
-
-
-        assertThat(renewed).isTrue();
-
+        assertThat(renewal.renewed()).isTrue();
+        assertThat(renewal.databaseTime()).isNotNull();
+        assertThat(renewal.lockedUntil()).isAfter(previousLease);
 
         FileProcessingTask task = loadTask(taskId);
-
-
-        assertThat(task.getLockedUntil())
-
-                .isAfter(previousLease);
-
-
+        assertThat(task.getLockedUntil()).isEqualTo(renewal.lockedUntil());
         assertThat(task.getClaimToken()).isEqualTo(claim.claimToken());
-
-
         assertThat(task.getAttemptCount()).isEqualTo(1);
-
-
         assertThat(task.getStatus()).isEqualTo(FileProcessingTaskStatus.PROCESSING);
     }
 
     @Test
     void shouldRejectExpiredLeaseEvenBeforeReclaim() {
-
         UUID taskId = registerPendingTask();
-
-
         ClaimedProcessingTask claim = claimService.claimTasks(1).getFirst();
-
-
         expireLease(taskId);
 
-        boolean renewed = claimService.renewLease(taskId, claim.claimToken());
+        LeaseRenewalResult renewal = claimService.renewLease(taskId, claim.claimToken());
 
-
-        assertThat(renewed).isFalse();
-
+        assertThat(renewal.renewed()).isFalse();
+        assertThat(renewal.databaseTime()).isNotNull();
+        assertThat(renewal.lockedUntil()).isNull();
 
         FileProcessingTask task = loadTask(taskId);
-
-
-        assertThat(task.getClaimToken())
-
-                .isEqualTo(claim.claimToken());
-
-
+        assertThat(task.getClaimToken()).isEqualTo(claim.claimToken());
         assertThat(task.getAttemptCount()).isEqualTo(1);
     }
 

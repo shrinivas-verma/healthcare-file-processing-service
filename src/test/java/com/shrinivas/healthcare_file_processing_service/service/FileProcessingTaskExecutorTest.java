@@ -1,6 +1,7 @@
 package com.shrinivas.healthcare_file_processing_service.service;
 
 import com.shrinivas.healthcare_file_processing_service.dto.task.ClaimedProcessingTask;
+import com.shrinivas.healthcare_file_processing_service.dto.task.LeaseRenewalResult;
 import com.shrinivas.healthcare_file_processing_service.dto.task.TaskExecutionContext;
 import com.shrinivas.healthcare_file_processing_service.exception.LostTaskOwnershipException;
 import com.shrinivas.healthcare_file_processing_service.exception.PermanentProcessingException;
@@ -14,7 +15,6 @@ import java.io.IOException;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.ScheduledFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -37,7 +37,9 @@ class FileProcessingTaskExecutorTest {
 
     private ClaimedProcessingTask task;
 
-    private ScheduledFuture<?> heartbeat;
+//    private ScheduledFuture<?> heartbeat;
+
+    private FileProcessingLeaseService.LeaseHeartbeat heartbeat;
 
 
     @BeforeEach
@@ -53,7 +55,7 @@ class FileProcessingTaskExecutorTest {
 
         workerExecutor = mock(ThreadPoolTaskExecutor.class);
 
-        heartbeat = mock(ScheduledFuture.class);
+        heartbeat = mock(FileProcessingLeaseService.LeaseHeartbeat.class);
 
         taskExecutor = new FileProcessingTaskExecutor(claimService, persistenceService, leaseService, handler, workerExecutor, 1);
 
@@ -61,7 +63,10 @@ class FileProcessingTaskExecutorTest {
 
         when(claimService.claimTasks(1)).thenReturn(List.of(task));
 
-        when(claimService.renewLease(task.taskId(), task.claimToken())).thenReturn(true);
+        Instant dbNow = Instant.now();
+        when(claimService.renewLease(task.taskId(), task.claimToken()))
+                .thenReturn(LeaseRenewalResult.renewed(dbNow, dbNow.plusSeconds(120)));
+        doReturn(heartbeat).when(leaseService).startHeartbeat(any(TaskExecutionContext.class));
 
         doReturn(heartbeat).when(leaseService).startHeartbeat(any(TaskExecutionContext.class));
     }
@@ -150,19 +155,15 @@ class FileProcessingTaskExecutorTest {
 
     @Test
     void shouldNotProcessTaskWhenInitialRenewalFails() throws Exception {
-
-        when(claimService.renewLease(task.taskId(), task.claimToken())).thenReturn(false);
+        when(claimService.renewLease(task.taskId(), task.claimToken()))
+                .thenReturn(LeaseRenewalResult.rejected(Instant.now()));
 
         Runnable worker = dispatchAndCaptureWorker();
-
         worker.run();
 
         verifyNoInteractions(handler);
-
         verifyNoInteractions(persistenceService);
-
         verify(leaseService, never()).startHeartbeat(any(TaskExecutionContext.class));
-
         assertWorkerReleased();
     }
 
@@ -278,6 +279,23 @@ class FileProcessingTaskExecutorTest {
         assertThatThrownBy(worker::run).isInstanceOf(RuntimeException.class);
 
         assertWorkerReleased();
+    }
+
+    @Test
+    void shouldUpdateConfirmedLeaseFromInitialRenewalBeforeProcessing() throws Exception {
+        Instant dbNow = Instant.parse("2027-01-01T10:00:00Z");
+        Instant renewedUntil = dbNow.plusSeconds(120);
+
+        when(claimService.renewLease(task.taskId(), task.claimToken()))
+                .thenReturn(LeaseRenewalResult.renewed(dbNow, renewedUntil));
+        when(persistenceService.markCompleted(task.taskId(), task.claimToken())).thenReturn(true);
+
+        Runnable worker = dispatchAndCaptureWorker();
+        worker.run();
+
+        ArgumentCaptor<TaskExecutionContext> contextCaptor = ArgumentCaptor.forClass(TaskExecutionContext.class);
+        verify(handler).process(contextCaptor.capture());
+        assertThat(contextCaptor.getValue().getLastConfirmedLockedUntil()).isEqualTo(renewedUntil);
     }
 
 

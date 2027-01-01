@@ -52,6 +52,8 @@ app:
       claim-batch-size: 2
       lease-duration-seconds: 120
       lease-renewal-interval-seconds: 30
+      lease-renewal-retry-interval-seconds: 5
+      lease-safety-margin-seconds: 30
 
     executor:
       enabled: false
@@ -61,7 +63,9 @@ app:
 
     lease:
       scheduler-thread-count: ${LEASE_SCHEDULER_THREAD_COUNT:2}
-      heartbeat-interval-ms: 30000
+
+
 
 server:
   port: 9001
+
