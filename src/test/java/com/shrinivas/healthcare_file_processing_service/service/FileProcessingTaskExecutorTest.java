@@ -39,7 +39,7 @@ class FileProcessingTaskExecutorTest {
 
 //    private ScheduledFuture<?> heartbeat;
 
-    private FileProcessingLeaseService.LeaseHeartbeat heartbeat;
+    private LeaseHeartbeat heartbeat;
 
 
     @BeforeEach
@@ -55,7 +55,7 @@ class FileProcessingTaskExecutorTest {
 
         workerExecutor = mock(ThreadPoolTaskExecutor.class);
 
-        heartbeat = mock(FileProcessingLeaseService.LeaseHeartbeat.class);
+        heartbeat = mock(LeaseHeartbeat.class);
 
         taskExecutor = new FileProcessingTaskExecutor(claimService, persistenceService, leaseService, handler, workerExecutor, 1);
 
