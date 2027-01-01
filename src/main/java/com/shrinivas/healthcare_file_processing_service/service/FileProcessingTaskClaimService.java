@@ -2,6 +2,7 @@ package com.shrinivas.healthcare_file_processing_service.service;
 
 import com.shrinivas.healthcare_file_processing_service.config.FileProcessingWorkerIdentity;
 import com.shrinivas.healthcare_file_processing_service.dto.task.ClaimedProcessingTask;
+import com.shrinivas.healthcare_file_processing_service.dto.task.LeaseRenewalResult;
 import com.shrinivas.healthcare_file_processing_service.enums.FileProcessingTaskStatus;
 import com.shrinivas.healthcare_file_processing_service.model.FileProcessingTask;
 import com.shrinivas.healthcare_file_processing_service.repository.FileProcessingTaskRepository;
@@ -114,31 +115,29 @@ public class FileProcessingTaskClaimService {
         );
     }
 
-    @Transactional(
-            propagation = Propagation.REQUIRES_NEW,
-            isolation = Isolation.READ_COMMITTED
-    )
-    public boolean renewLease(UUID taskId, UUID claimToken){
+    @Transactional(propagation = Propagation.REQUIRES_NEW, isolation = Isolation.READ_COMMITTED)
+    public LeaseRenewalResult renewLease(UUID taskId, UUID claimToken) {
         Objects.requireNonNull(taskId, "Task ID is required");
         Objects.requireNonNull(claimToken, "Claim token is required");
 
-        Optional<FileProcessingTask> processingTask=fileProcessingTaskRepository.findByIdForUpdate(taskId);
+        Optional<FileProcessingTask> processingTask = fileProcessingTaskRepository.findByIdForUpdate(taskId);
+        Instant now = getDatabaseTime();
 
-        if(processingTask.isEmpty()){
-            return false;
+        if (processingTask.isEmpty()) {
+            return LeaseRenewalResult.rejected(now);
         }
 
-        FileProcessingTask task=processingTask.get();
-        Instant now=getDatabaseTime();
+        FileProcessingTask task = processingTask.get();
 
         if (!FileProcessingTaskOwnership.hasActiveOwnership(task, fileProcessingWorkerIdentity.getWorkerId(), claimToken, now)) {
-            return false;
+            return LeaseRenewalResult.rejected(now);
         }
 
-//        Extend the lease
-        task.setLockedUntil(now.plusSeconds(leaseDuration));
+        Instant newLockedUntil = now.plusSeconds(leaseDuration);
+        task.setLockedUntil(newLockedUntil);
         task.setUpdatedAt(now);
-        return true;
+
+        return LeaseRenewalResult.renewed(now, newLockedUntil);
     }
 
 
