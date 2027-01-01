@@ -63,6 +63,15 @@ app:
 
     lease:
       scheduler-thread-count: ${LEASE_SCHEDULER_THREAD_COUNT:2}
+      shutdown-timeout-seconds: 10
+
+    recovery:
+      poll-interval-ms: 30000
+      batch-size: 10
+
+    scheduler:
+      shutdown-timeout-seconds: 10
+
 
 
 

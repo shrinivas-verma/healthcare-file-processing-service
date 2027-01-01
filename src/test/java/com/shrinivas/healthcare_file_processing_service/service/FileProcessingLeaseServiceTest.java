@@ -4,7 +4,6 @@ import com.shrinivas.healthcare_file_processing_service.dto.task.ClaimedProcessi
 import com.shrinivas.healthcare_file_processing_service.dto.task.LeaseRenewalResult;
 import com.shrinivas.healthcare_file_processing_service.dto.task.TaskExecutionContext;
 import com.shrinivas.healthcare_file_processing_service.exception.LostTaskOwnershipException;
-import com.shrinivas.healthcare_file_processing_service.service.FileProcessingLeaseService.LeaseHeartbeat;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
